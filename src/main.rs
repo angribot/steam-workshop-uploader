@@ -1,77 +1,309 @@
-use std::{env, sync::mpsc, thread, time::Duration};
+use std::{
+    env, fs,
+    panic::{self, AssertUnwindSafe},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
-use steamworks::{AppId, Client, PublishedFileId};
+use steam_vdf_parser::{Obj, parse_text};
+use steamworks::{AppId, Client, PublishedFileId, PublishedFileVisibility};
 
-const HELP: &str = "Usage: steam-workshop-tagger APP_ID WORKSHOP_ID TAG...\n\n\
-Replace the tags of a Steam Workshop item.\n\n\
+const HELP: &str = "Usage: steam-workshop-uploader VDF_FILE\n\n\
+Update a Steam Workshop item from a SteamCMD-style VDF file.\n\n\
 Arguments:\n\
-  APP_ID       Steam application ID\n\
-  WORKSHOP_ID  Steam Workshop item ID\n\
-  TAG...       Tags to apply to the item\n\n\
+  VDF_FILE  Path to the Workshop item VDF file\n\n\
 Options:\n\
-  -h, --help   Show this help message\n\n\
-Example:\n\
-  steam-workshop-tagger 322330 2521851770 item environment\n";
+  -h, --help  Show this help message\n\n\
+The VDF must contain non-zero appid and publishedfileid fields.\n";
 
-fn print_error(message: &str) -> ! {
-    eprintln!("error: {message}\n");
-    eprint!("{HELP}");
+const KNOWN_FIELDS: &[&str] = &[
+    "appid",
+    "publishedfileid",
+    "contentfolder",
+    "previewfile",
+    "title",
+    "description",
+    "visibility",
+    "metadata",
+    "tags",
+    "changenote",
+];
+
+struct WorkshopUpdate {
+    app_id: u32,
+    published_file_id: u64,
+    content_folder: Option<PathBuf>,
+    preview_file: Option<PathBuf>,
+    title: Option<String>,
+    description: Option<String>,
+    visibility: Option<PublishedFileVisibility>,
+    metadata: Option<String>,
+    tags: Option<Vec<String>>,
+    change_note: Option<String>,
+}
+
+fn print_error(message: impl AsRef<str>) -> ! {
+    eprintln!("error: {}\n{}", message.as_ref(), HELP);
     std::process::exit(2);
 }
 
-fn parse_id<T>(value: &str, name: &str) -> T
-where
-    T: std::str::FromStr + PartialEq + From<u8>,
-{
-    value
-        .parse()
-        .ok()
-        .filter(|id| *id != T::from(0))
-        .unwrap_or_else(|| print_error(&format!("{name} must be a non-zero unsigned integer")))
+fn parse_vdf(contents: &str) -> Result<WorkshopUpdate, String> {
+    let vdf = parse_text(contents).map_err(|error| format!("could not parse VDF: {error}"))?;
+
+    if vdf.key() != "workshopitem" {
+        return Err(format!(
+            "VDF root must be workshopitem, found {}",
+            vdf.key()
+        ));
+    }
+
+    let item = vdf
+        .as_obj()
+        .ok_or_else(|| "VDF workshopitem must contain an object".to_owned())?;
+
+    for (key, _) in item.iter() {
+        let key = key.as_ref();
+        if !KNOWN_FIELDS.contains(&key) {
+            eprintln!("warning: ignoring unsupported VDF field '{key}'");
+        }
+    }
+
+    let app_id = required_string(item, "appid")?
+        .parse::<u32>()
+        .map_err(|_| "appid must be a non-zero unsigned integer".to_owned())?;
+    if app_id == 0 {
+        return Err("appid must be a non-zero unsigned integer".to_owned());
+    }
+
+    let published_file_id = required_string(item, "publishedfileid")?
+        .parse::<u64>()
+        .map_err(|_| "publishedfileid must be a non-zero unsigned integer".to_owned())?;
+    if published_file_id == 0 {
+        return Err("publishedfileid must be a non-zero unsigned integer".to_owned());
+    }
+
+    let content_folder = optional_string(item, "contentfolder")?.map(PathBuf::from);
+    let preview_file = optional_string(item, "previewfile")?.map(PathBuf::from);
+    let title = optional_string(item, "title")?.map(str::to_owned);
+    let description = optional_string(item, "description")?.map(str::to_owned);
+    let visibility = optional_string(item, "visibility")?
+        .map(parse_visibility)
+        .transpose()?;
+    let metadata = optional_string(item, "metadata")?.map(str::to_owned);
+    let tags = optional_tags(item)?;
+    let change_note = optional_string(item, "changenote")?.map(str::to_owned);
+
+    Ok(WorkshopUpdate {
+        app_id,
+        published_file_id,
+        content_folder,
+        preview_file,
+        title,
+        description,
+        visibility,
+        metadata,
+        tags,
+        change_note,
+    })
 }
 
-fn main() {
-    let mut args = env::args().skip(1);
-    let Some(first_arg) = args.next() else {
-        print!("{HELP}");
-        return;
+fn required_string<'a>(item: &'a Obj<'a>, field: &str) -> Result<&'a str, String> {
+    item.get(field)
+        .ok_or_else(|| format!("VDF is missing required field '{field}'"))?
+        .as_str()
+        .ok_or_else(|| format!("VDF field '{field}' must be a string"))
+}
+
+fn optional_string<'a>(item: &'a Obj<'a>, field: &str) -> Result<Option<&'a str>, String> {
+    item.get(field)
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| format!("VDF field '{field}' must be a string"))
+        })
+        .transpose()
+}
+
+fn optional_tags(item: &Obj<'_>) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = item.get("tags") else {
+        return Ok(None);
     };
+    let tags = value
+        .as_obj()
+        .ok_or_else(|| "VDF field 'tags' must be an object".to_owned())?;
 
-    if first_arg == "-h" || first_arg == "--help" {
-        print!("{HELP}");
-        return;
+    let mut indexed_tags = tags
+        .iter()
+        .map(|(key, value)| {
+            let index = key
+                .parse::<usize>()
+                .map_err(|_| format!("VDF tag key '{key}' must be a non-negative integer"))?;
+            let tag = value
+                .as_str()
+                .ok_or_else(|| format!("VDF tag '{key}' must be a string"))?
+                .to_owned();
+            Ok((index, tag))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+
+    indexed_tags.sort_unstable_by_key(|(index, _)| *index);
+    Ok(Some(indexed_tags.into_iter().map(|(_, tag)| tag).collect()))
+}
+
+fn parse_visibility(value: &str) -> Result<PublishedFileVisibility, String> {
+    match value {
+        "0" => Ok(PublishedFileVisibility::Public),
+        "1" => Ok(PublishedFileVisibility::FriendsOnly),
+        "2" => Ok(PublishedFileVisibility::Private),
+        "3" => Ok(PublishedFileVisibility::Unlisted),
+        _ => Err(format!(
+            "VDF field 'visibility' must be 0, 1, 2, or 3, got '{value}'"
+        )),
+    }
+}
+
+fn validate_update(update: &WorkshopUpdate) -> Result<(), String> {
+    for (field, value) in [
+        ("title", update.title.as_deref()),
+        ("description", update.description.as_deref()),
+        ("metadata", update.metadata.as_deref()),
+        ("changenote", update.change_note.as_deref()),
+    ] {
+        validate_c_string(field, value)?;
     }
 
-    if first_arg.starts_with('-') {
-        print_error(&format!("unrecognized option '{first_arg}'"));
+    if let Some(tags) = &update.tags {
+        for tag in tags {
+            validate_c_string("tags", Some(tag))?;
+            if tag.chars().count() > 255 {
+                return Err("VDF tags must be at most 255 characters".to_owned());
+            }
+            if tag.contains(',') {
+                return Err("VDF tags must not contain commas".to_owned());
+            }
+        }
     }
 
-    let app_id = parse_id::<u32>(&first_arg, "APP_ID");
-    let workshop_arg = args
-        .next()
-        .unwrap_or_else(|| print_error("missing WORKSHOP_ID"));
-    let workshop_id = parse_id::<u64>(&workshop_arg, "WORKSHOP_ID");
-    let tags = args.collect::<Vec<_>>();
+    validate_path("contentfolder", update.content_folder.as_deref(), false)?;
+    validate_path("previewfile", update.preview_file.as_deref(), true)?;
+    Ok(())
+}
 
-    let client = Client::init_app(app_id).unwrap();
+fn validate_c_string(field: &str, value: Option<&str>) -> Result<(), String> {
+    if value.is_some_and(|value| value.as_bytes().contains(&0)) {
+        return Err(format!(
+            "VDF field '{field}' must not contain NUL characters"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_path(field: &str, path: Option<&Path>, require_file: bool) -> Result<(), String> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if path.as_os_str().is_empty() {
+        return Err(format!("VDF field '{field}' must not be empty"));
+    }
+
+    let canonical = fs::canonicalize(path)
+        .map_err(|error| format!("VDF field '{field}' path '{}': {error}", path.display()))?;
+    if require_file {
+        if !canonical.is_file() {
+            return Err(format!(
+                "VDF field '{field}' path '{}' is not a file",
+                path.display()
+            ));
+        }
+    } else if !canonical.is_dir() {
+        return Err(format!(
+            "VDF field '{field}' path '{}' is not a directory",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn run(vdf_path: &Path) -> Result<(), String> {
+    let contents = fs::read_to_string(vdf_path)
+        .map_err(|error| format!("could not read VDF '{}': {error}", vdf_path.display()))?;
+    let update = parse_vdf(&contents)?;
+    validate_update(&update)?;
+
+    let client = Client::init_app(update.app_id)
+        .map_err(|error| format!("could not initialize Steamworks: {error}"))?;
     let (sender, receiver) = mpsc::channel();
 
-    let _update = client
-        .ugc()
-        .start_item_update(AppId(app_id), PublishedFileId(workshop_id))
-        .tags(tags, false)
-        .submit(None, move |result| sender.send(result).unwrap());
+    let _watch = panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut item_update = client.ugc().start_item_update(
+            AppId(update.app_id),
+            PublishedFileId(update.published_file_id),
+        );
+
+        if let Some(path) = &update.content_folder {
+            item_update = item_update.content_path(path);
+        }
+        if let Some(path) = &update.preview_file {
+            item_update = item_update.preview_path(path);
+        }
+        if let Some(title) = update.title.as_deref() {
+            item_update = item_update.title(title);
+        }
+        if let Some(description) = update.description.as_deref() {
+            item_update = item_update.description(description);
+        }
+        if let Some(visibility) = update.visibility {
+            item_update = item_update.visibility(visibility);
+        }
+        if let Some(metadata) = update.metadata.as_deref() {
+            item_update = item_update.metadata(metadata);
+        }
+        if let Some(tags) = &update.tags {
+            item_update = item_update.tags(tags.clone(), false);
+        }
+
+        item_update.submit(update.change_note.as_deref(), move |result| {
+            let _ = sender.send(result);
+        })
+    }))
+    .map_err(|_| "Steamworks rejected one of the Workshop update fields".to_owned())?;
 
     loop {
         client.run_callbacks();
 
-        if let Ok(result) = receiver.try_recv() {
-            let (published_file_id, needs_legal_agreement) = result.unwrap();
-            assert!(!needs_legal_agreement);
-            println!("Updated tags for Workshop item {}", published_file_id.0);
-            break;
+        match receiver.try_recv() {
+            Ok(Ok((published_file_id, needs_legal_agreement))) => {
+                if needs_legal_agreement {
+                    return Err(format!(
+                        "Workshop item {} requires accepting the Steam Workshop legal agreement",
+                        published_file_id.0
+                    ));
+                }
+                println!("Updated Workshop item {}", published_file_id.0);
+                return Ok(());
+            }
+            Ok(Err(error)) => return Err(format!("Workshop update failed: {error}")),
+            Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err("Workshop update callback was disconnected".to_owned());
+            }
         }
+    }
+}
 
-        thread::sleep(Duration::from_millis(100));
+fn main() {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    match args.as_slice() {
+        [] => print!("{HELP}"),
+        [argument] if argument == "-h" || argument == "--help" => print!("{HELP}"),
+        [vdf_path] => {
+            if let Err(error) = run(Path::new(vdf_path)) {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
+        _ => print_error("expected exactly one VDF_FILE argument"),
     }
 }

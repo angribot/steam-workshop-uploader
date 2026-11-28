@@ -10,18 +10,27 @@ const REPLY_WINDOW: Duration = Duration::from_millis(1500);
 const PACKET_MAGIC: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0x21, 0x4c, 0x5f, 0xa0];
 const MSG_DISCOVERY: u64 = 0;
 const MSG_STATUS: u64 = 1;
+// Field numbers of Steam's remote client broadcast messages, from SteamDatabase/Protobufs
+// steam/steammessages_remoteclient_discovery.proto.
+const HEADER_CLIENT_ID: u64 = 1;
+const HEADER_MSG_TYPE: u64 = 2;
+const DISCOVERY_SEQ_NUM: u64 = 1;
+const STATUS_HOSTNAME: u64 = 4;
+const STATUS_USERS: u64 = 9;
+const STATUS_GAMES_RUNNING: u64 = 14;
+const USER_STEAMID: u64 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClientStatus {
-    pub hostname: String,
-    pub games_running: bool,
-    pub steam_ids: Vec<u64>,
+struct ClientStatus {
+    hostname: String,
+    games_running: bool,
+    steam_ids: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reply {
-    pub address: IpAddr,
-    pub status: ClientStatus,
+struct Reply {
+    address: IpAddr,
+    status: ClientStatus,
 }
 
 pub fn ensure_account_not_playing_elsewhere() -> Result<(), String> {
@@ -81,7 +90,7 @@ fn discover(broadcast_addresses: &HashSet<Ipv4Addr>) -> std::io::Result<Vec<Repl
     Ok(replies)
 }
 
-pub fn find_conflict(local_addresses: &HashSet<IpAddr>, replies: &[Reply]) -> Result<(), String> {
+fn find_conflict(local_addresses: &HashSet<IpAddr>, replies: &[Reply]) -> Result<(), String> {
     let account_ids = replies
         .iter()
         .filter(|reply| local_addresses.contains(&reply.address))
@@ -115,10 +124,10 @@ pub fn find_conflict(local_addresses: &HashSet<IpAddr>, replies: &[Reply]) -> Re
 
 fn discovery_packet(client_id: u64) -> Vec<u8> {
     let mut header = Vec::new();
-    write_varint_field(&mut header, 1, client_id);
-    write_varint_field(&mut header, 2, MSG_DISCOVERY);
+    write_varint_field(&mut header, HEADER_CLIENT_ID, client_id);
+    write_varint_field(&mut header, HEADER_MSG_TYPE, MSG_DISCOVERY);
     let mut body = Vec::new();
-    write_varint_field(&mut body, 1, 1);
+    write_varint_field(&mut body, DISCOVERY_SEQ_NUM, 1);
 
     let mut packet = PACKET_MAGIC.to_vec();
     for section in [header, body] {
@@ -128,14 +137,14 @@ fn discovery_packet(client_id: u64) -> Vec<u8> {
     packet
 }
 
-pub fn parse_status(packet: &[u8]) -> Option<ClientStatus> {
+fn parse_status(packet: &[u8]) -> Option<ClientStatus> {
     let rest = packet.strip_prefix(&PACKET_MAGIC)?;
     let (header, rest) = length_prefixed(rest)?;
     let (body, _) = length_prefixed(rest)?;
 
     let mut message_type = MSG_DISCOVERY;
     for field in Fields(header) {
-        if let (2, Value::Varint(value)) = field? {
+        if let (HEADER_MSG_TYPE, Value::Varint(value)) = field? {
             message_type = value;
         }
     }
@@ -150,17 +159,19 @@ pub fn parse_status(packet: &[u8]) -> Option<ClientStatus> {
     };
     for field in Fields(body) {
         match field? {
-            (4, Value::Bytes(hostname)) => {
+            (STATUS_HOSTNAME, Value::Bytes(hostname)) => {
                 status.hostname = String::from_utf8_lossy(hostname).into_owned();
             }
-            (9, Value::Bytes(user)) => {
+            (STATUS_USERS, Value::Bytes(user)) => {
                 for user_field in Fields(user) {
-                    if let (1, Value::Fixed64(steam_id)) = user_field? {
+                    if let (USER_STEAMID, Value::Fixed64(steam_id)) = user_field? {
                         status.steam_ids.push(steam_id);
                     }
                 }
             }
-            (14, Value::Varint(games_running)) => status.games_running = games_running != 0,
+            (STATUS_GAMES_RUNNING, Value::Varint(games_running)) => {
+                status.games_running = games_running != 0;
+            }
             _ => {}
         }
     }

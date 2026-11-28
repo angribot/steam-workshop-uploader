@@ -82,7 +82,8 @@ struct WorkshopUpdate {
 enum Command {
     Help,
     Version,
-    Upload { vdf_path: PathBuf, dry_run: bool },
+    DryRun { vdf_path: PathBuf },
+    Upload { vdf_path: PathBuf },
 }
 
 fn parse_args(args: &[String]) -> Result<Command, String> {
@@ -102,9 +103,11 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        [vdf_path] if dry_run => Ok(Command::DryRun {
+            vdf_path: PathBuf::from(vdf_path),
+        }),
         [vdf_path] => Ok(Command::Upload {
             vdf_path: PathBuf::from(vdf_path),
-            dry_run,
         }),
         _ => Err("expected exactly one VDF_FILE argument".to_owned()),
     }
@@ -358,15 +361,15 @@ fn validate_path(field: &str, path: Option<&Path>, require_file: bool) -> Result
     Ok(())
 }
 
-fn run(vdf_path: &Path, dry_run: bool) -> Result<(), String> {
+fn load_update(vdf_path: &Path) -> Result<WorkshopUpdate, String> {
     let contents = fs::read_to_string(vdf_path)
         .map_err(|error| format!("could not read VDF '{}': {error}", vdf_path.display()))?;
     let update = parse_vdf(&contents)?;
     validate_update(&update)?;
-    if dry_run {
-        print!("{}", dry_run_plan(&update));
-        return Ok(());
-    }
+    Ok(update)
+}
+
+fn upload(update: &WorkshopUpdate) -> Result<(), String> {
     playing_session::ensure_account_not_playing_elsewhere()?;
 
     let client = Client::init_app(update.app_id)
@@ -449,6 +452,13 @@ fn update_failure_message(error: impl Display, signed_in: bool) -> String {
     }
 }
 
+fn exit_on_error(result: Result<(), String>) {
+    if let Err(error) = result {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match parse_args(&args) {
@@ -458,11 +468,11 @@ fn main() {
             env!("CARGO_PKG_VERSION"),
             env!("GIT_DESCRIBE")
         ),
-        Ok(Command::Upload { vdf_path, dry_run }) => {
-            if let Err(error) = run(&vdf_path, dry_run) {
-                eprintln!("error: {error}");
-                std::process::exit(1);
-            }
+        Ok(Command::DryRun { vdf_path }) => {
+            exit_on_error(load_update(&vdf_path).map(|update| print!("{}", dry_run_plan(&update))))
+        }
+        Ok(Command::Upload { vdf_path }) => {
+            exit_on_error(load_update(&vdf_path).and_then(|update| upload(&update)));
         }
         Err(message) => print_error(message),
     }
@@ -498,9 +508,8 @@ mod tests {
 
     #[test]
     fn parses_dry_run_before_or_after_the_vdf() {
-        let expected = Ok(Command::Upload {
+        let expected = Ok(Command::DryRun {
             vdf_path: PathBuf::from("item.vdf"),
-            dry_run: true,
         });
         assert_eq!(parse_args(&args(&["--dry-run", "item.vdf"])), expected);
         assert_eq!(parse_args(&args(&["item.vdf", "--dry-run"])), expected);
@@ -508,7 +517,6 @@ mod tests {
             parse_args(&args(&["item.vdf"])),
             Ok(Command::Upload {
                 vdf_path: PathBuf::from("item.vdf"),
-                dry_run: false,
             })
         );
     }

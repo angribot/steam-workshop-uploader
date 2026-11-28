@@ -17,7 +17,8 @@ Update a Steam Workshop item from a SteamCMD-style VDF file.\n\n\
 Arguments:\n\
   VDF_FILE  Path to the Workshop item VDF file\n\n\
 Options:\n\
-  -h, --help  Show this help message\n\n\
+  -h, --help     Show this help message\n\
+  -V, --version  Show the version and the commit it was built from\n\n\
 The VDF must contain non-zero appid and publishedfileid fields.\n";
 
 const KNOWN_FIELDS: &[&str] = &[
@@ -44,6 +45,25 @@ struct WorkshopUpdate {
     metadata: Option<String>,
     tags: Option<Vec<String>>,
     change_note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Help,
+    Version,
+    Upload { vdf_path: PathBuf },
+}
+
+fn parse_args(args: &[String]) -> Result<Command, String> {
+    match args {
+        [] => Ok(Command::Help),
+        [argument] if argument == "-h" || argument == "--help" => Ok(Command::Help),
+        [argument] if argument == "-V" || argument == "--version" => Ok(Command::Version),
+        [vdf_path] => Ok(Command::Upload {
+            vdf_path: PathBuf::from(vdf_path),
+        }),
+        _ => Err("expected exactly one VDF_FILE argument".to_owned()),
+    }
 }
 
 fn print_error(message: impl AsRef<str>) -> ! {
@@ -298,15 +318,34 @@ fn run(vdf_path: &Path) -> Result<(), String> {
 
 fn main() {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    match args.as_slice() {
-        [] => print!("{HELP}"),
-        [argument] if argument == "-h" || argument == "--help" => print!("{HELP}"),
-        [vdf_path] => {
-            if let Err(error) = run(Path::new(vdf_path)) {
+    match parse_args(&args) {
+        Ok(Command::Help) => print!("{HELP}"),
+        Ok(Command::Version) => println!(
+            "steam-workshop-uploader {} ({})",
+            env!("CARGO_PKG_VERSION"),
+            env!("GIT_DESCRIBE")
+        ),
+        Ok(Command::Upload { vdf_path }) => {
+            if let Err(error) = run(&vdf_path) {
                 eprintln!("error: {error}");
                 std::process::exit(1);
             }
         }
-        _ => print_error("expected exactly one VDF_FILE argument"),
+        Err(message) => print_error(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_version_flag() {
+        assert_eq!(parse_args(&args(&["--version"])), Ok(Command::Version));
+        assert_eq!(parse_args(&args(&["-V"])), Ok(Command::Version));
     }
 }

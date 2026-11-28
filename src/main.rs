@@ -1,7 +1,9 @@
 mod playing_session;
 
 use std::{
-    env, fs,
+    env,
+    fmt::Display,
+    fs,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::mpsc,
@@ -312,12 +314,26 @@ fn run(vdf_path: &Path) -> Result<(), String> {
                 println!("Updated Workshop item {}", published_file_id.0);
                 return Ok(());
             }
-            Ok(Err(error)) => return Err(format!("Workshop update failed: {error}")),
+            Ok(Err(error)) => {
+                return Err(update_failure_message(error, client.user().logged_on()));
+            }
             Err(mpsc::TryRecvError::Empty) => thread::sleep(Duration::from_millis(100)),
             Err(mpsc::TryRecvError::Disconnected) => {
                 return Err("Workshop update callback was disconnected".to_owned());
             }
         }
+    }
+}
+
+fn update_failure_message(error: impl Display, signed_in: bool) -> String {
+    if signed_in {
+        format!("Workshop update failed: {error}")
+    } else {
+        format!(
+            "Workshop update failed: {error}; the local Steam client was signed out during the \
+             update, most often because this account started a game on another computer \
+             (Steam logs it as 'Logged In Elsewhere'); close that game, sign in again, and retry"
+        )
     }
 }
 
@@ -352,5 +368,24 @@ mod tests {
     fn parses_version_flag() {
         assert_eq!(parse_args(&args(&["--version"])), Ok(Command::Version));
         assert_eq!(parse_args(&args(&["-V"])), Ok(Command::Version));
+    }
+
+    #[test]
+    fn failure_while_signed_in_reports_the_steam_error() {
+        assert_eq!(
+            update_failure_message("generic failure", true),
+            "Workshop update failed: generic failure"
+        );
+    }
+
+    #[test]
+    fn failure_after_sign_out_names_the_likely_cause() {
+        assert_eq!(
+            update_failure_message("generic failure", false),
+            "Workshop update failed: generic failure; the local Steam client was signed out \
+             during the update, most often because this account started a game on another \
+             computer (Steam logs it as 'Logged In Elsewhere'); close that game, sign in \
+             again, and retry"
+        );
     }
 }

@@ -38,3 +38,12 @@ The VDF uses the `workshopitem` root. It may contain `contentfolder`,
 `changenote`. Missing fields are not changed; an explicitly empty field is
 passed to Steam as empty. `visibility` uses Steam's numeric values (`0` public,
 `1` friends-only, `2` private, `3` unlisted).
+
+## Development
+
+The pre-commit hook runs `cargo fmt --check`, `cargo clippy` with warnings
+denied, and `cargo test`. Enable it once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```

@@ -218,25 +218,30 @@ fn optional_tags(item: &Obj<'_>) -> Result<Option<Vec<String>>, String> {
     Ok(Some(indexed_tags.into_iter().map(|(_, tag)| tag).collect()))
 }
 
+const VISIBILITIES: [(&str, PublishedFileVisibility, &str); 4] = [
+    ("0", PublishedFileVisibility::Public, "public"),
+    ("1", PublishedFileVisibility::FriendsOnly, "friends-only"),
+    ("2", PublishedFileVisibility::Private, "private"),
+    ("3", PublishedFileVisibility::Unlisted, "unlisted"),
+];
+
 fn parse_visibility(value: &str) -> Result<PublishedFileVisibility, String> {
-    match value {
-        "0" => Ok(PublishedFileVisibility::Public),
-        "1" => Ok(PublishedFileVisibility::FriendsOnly),
-        "2" => Ok(PublishedFileVisibility::Private),
-        "3" => Ok(PublishedFileVisibility::Unlisted),
-        _ => Err(format!(
-            "VDF field 'visibility' must be 0, 1, 2, or 3, got '{value}'"
-        )),
-    }
+    VISIBILITIES
+        .iter()
+        .find(|(code, _, _)| *code == value)
+        .map(|(_, visibility, _)| *visibility)
+        .ok_or_else(|| {
+            let codes = VISIBILITIES.map(|(code, _, _)| code).join(", ");
+            format!("VDF field 'visibility' must be one of {codes}, got '{value}'")
+        })
 }
 
-fn visibility_label(visibility: PublishedFileVisibility) -> &'static str {
-    match visibility {
-        PublishedFileVisibility::Public => "0 (public)",
-        PublishedFileVisibility::FriendsOnly => "1 (friends-only)",
-        PublishedFileVisibility::Private => "2 (private)",
-        PublishedFileVisibility::Unlisted => "3 (unlisted)",
-    }
+fn visibility_label(visibility: PublishedFileVisibility) -> String {
+    VISIBILITIES
+        .iter()
+        .find(|(_, candidate, _)| *candidate == visibility)
+        .map(|(code, _, name)| format!("{code} ({name})"))
+        .expect("VISIBILITIES covers every PublishedFileVisibility")
 }
 
 fn dry_run_plan(update: &WorkshopUpdate) -> String {
@@ -257,12 +262,7 @@ fn dry_run_plan(update: &WorkshopUpdate) -> String {
         ),
         ("title", update.title.clone()),
         ("description", update.description.clone()),
-        (
-            "visibility",
-            update
-                .visibility
-                .map(|value| visibility_label(value).to_owned()),
-        ),
+        ("visibility", update.visibility.map(visibility_label)),
         ("metadata", update.metadata.clone()),
         ("tags", update.tags.as_ref().map(|tags| tags.join(", "))),
         ("changenote", update.change_note.clone()),

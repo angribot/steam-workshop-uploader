@@ -14,11 +14,12 @@ use std::{
 use steam_vdf_parser::{Obj, parse_text};
 use steamworks::{AppId, Client, PublishedFileId, PublishedFileVisibility};
 
-const HELP: &str = "Usage: steam-workshop-uploader VDF_FILE\n\n\
+const HELP: &str = "Usage: steam-workshop-uploader [--dry-run] VDF_FILE\n\n\
 Update a Steam Workshop item from a SteamCMD-style VDF file.\n\n\
 Arguments:\n\
   VDF_FILE  Path to the Workshop item VDF file\n\n\
 Options:\n\
+  --dry-run      Validate the VDF and print the planned update without contacting Steam\n\
   -h, --help     Show this help message\n\
   -V, --version  Show the version and the commit it was built from\n\n\
 The VDF must contain non-zero appid and publishedfileid fields.\n";
@@ -53,16 +54,29 @@ struct WorkshopUpdate {
 enum Command {
     Help,
     Version,
-    Upload { vdf_path: PathBuf },
+    Upload { vdf_path: PathBuf, dry_run: bool },
 }
 
 fn parse_args(args: &[String]) -> Result<Command, String> {
     match args {
-        [] => Ok(Command::Help),
-        [argument] if argument == "-h" || argument == "--help" => Ok(Command::Help),
-        [argument] if argument == "-V" || argument == "--version" => Ok(Command::Version),
+        [] => return Ok(Command::Help),
+        [argument] if argument == "-h" || argument == "--help" => return Ok(Command::Help),
+        [argument] if argument == "-V" || argument == "--version" => {
+            return Ok(Command::Version);
+        }
+        _ => {}
+    }
+
+    let dry_run = args.iter().any(|argument| argument == "--dry-run");
+    match args
+        .iter()
+        .filter(|argument| *argument != "--dry-run")
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         [vdf_path] => Ok(Command::Upload {
             vdf_path: PathBuf::from(vdf_path),
+            dry_run,
         }),
         _ => Err("expected exactly one VDF_FILE argument".to_owned()),
     }
@@ -188,6 +202,72 @@ fn parse_visibility(value: &str) -> Result<PublishedFileVisibility, String> {
     }
 }
 
+fn visibility_label(visibility: PublishedFileVisibility) -> &'static str {
+    match visibility {
+        PublishedFileVisibility::Public => "0 (public)",
+        PublishedFileVisibility::FriendsOnly => "1 (friends-only)",
+        PublishedFileVisibility::Private => "2 (private)",
+        PublishedFileVisibility::Unlisted => "3 (unlisted)",
+    }
+}
+
+fn dry_run_plan(update: &WorkshopUpdate) -> String {
+    let fields = [
+        (
+            "contentfolder",
+            update
+                .content_folder
+                .as_ref()
+                .map(|path| path.display().to_string()),
+        ),
+        (
+            "previewfile",
+            update
+                .preview_file
+                .as_ref()
+                .map(|path| path.display().to_string()),
+        ),
+        ("title", update.title.clone()),
+        ("description", update.description.clone()),
+        (
+            "visibility",
+            update
+                .visibility
+                .map(|value| visibility_label(value).to_owned()),
+        ),
+        ("metadata", update.metadata.clone()),
+        ("tags", update.tags.as_ref().map(|tags| tags.join(", "))),
+        ("changenote", update.change_note.clone()),
+    ];
+
+    let mut plan = format!(
+        "Dry run, Steam was not contacted. Workshop item {} (App ID {}) would be updated with:\n",
+        update.published_file_id, update.app_id
+    );
+    let mut unchanged = Vec::new();
+    for (field, value) in fields {
+        match value {
+            None => unchanged.push(field),
+            Some(value) if value.is_empty() => plan.push_str(&format!("{field}: (empty)\n")),
+            Some(value) if value.contains('\n') => {
+                plan.push_str(&format!("{field}:\n"));
+                for line in value.lines() {
+                    if !line.is_empty() {
+                        plan.push_str("    ");
+                    }
+                    plan.push_str(line);
+                    plan.push('\n');
+                }
+            }
+            Some(value) => plan.push_str(&format!("{field}: {value}\n")),
+        }
+    }
+    if !unchanged.is_empty() {
+        plan.push_str(&format!("Unchanged: {}\n", unchanged.join(", ")));
+    }
+    plan
+}
+
 fn validate_update(update: &WorkshopUpdate) -> Result<(), String> {
     for (field, value) in [
         ("title", update.title.as_deref()),
@@ -250,11 +330,15 @@ fn validate_path(field: &str, path: Option<&Path>, require_file: bool) -> Result
     Ok(())
 }
 
-fn run(vdf_path: &Path) -> Result<(), String> {
+fn run(vdf_path: &Path, dry_run: bool) -> Result<(), String> {
     let contents = fs::read_to_string(vdf_path)
         .map_err(|error| format!("could not read VDF '{}': {error}", vdf_path.display()))?;
     let update = parse_vdf(&contents)?;
     validate_update(&update)?;
+    if dry_run {
+        print!("{}", dry_run_plan(&update));
+        return Ok(());
+    }
     playing_session::ensure_account_not_playing_elsewhere()?;
 
     let client = Client::init_app(update.app_id)
@@ -346,8 +430,8 @@ fn main() {
             env!("CARGO_PKG_VERSION"),
             env!("GIT_DESCRIBE")
         ),
-        Ok(Command::Upload { vdf_path }) => {
-            if let Err(error) = run(&vdf_path) {
+        Ok(Command::Upload { vdf_path, dry_run }) => {
+            if let Err(error) = run(&vdf_path, dry_run) {
                 eprintln!("error: {error}");
                 std::process::exit(1);
             }
@@ -368,6 +452,93 @@ mod tests {
     fn parses_version_flag() {
         assert_eq!(parse_args(&args(&["--version"])), Ok(Command::Version));
         assert_eq!(parse_args(&args(&["-V"])), Ok(Command::Version));
+    }
+
+    #[test]
+    fn parses_dry_run_before_or_after_the_vdf() {
+        let expected = Ok(Command::Upload {
+            vdf_path: PathBuf::from("item.vdf"),
+            dry_run: true,
+        });
+        assert_eq!(parse_args(&args(&["--dry-run", "item.vdf"])), expected);
+        assert_eq!(parse_args(&args(&["item.vdf", "--dry-run"])), expected);
+        assert_eq!(
+            parse_args(&args(&["item.vdf"])),
+            Ok(Command::Upload {
+                vdf_path: PathBuf::from("item.vdf"),
+                dry_run: false,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_dry_run_without_a_vdf() {
+        assert!(parse_args(&args(&["--dry-run"])).is_err());
+    }
+
+    #[test]
+    fn dry_run_plan_lists_set_empty_and_unchanged_fields() {
+        let update = parse_vdf(
+            r#""workshopitem"
+{
+    "appid" "322330"
+    "publishedfileid" "1916988643"
+    "title" "New title"
+    "visibility" "2"
+    "changenote" ""
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            dry_run_plan(&update),
+            "Dry run, Steam was not contacted. Workshop item 1916988643 (App ID 322330) \
+             would be updated with:\n\
+             title: New title\n\
+             visibility: 2 (private)\n\
+             changenote: (empty)\n\
+             Unchanged: contentfolder, previewfile, description, metadata, tags\n"
+        );
+    }
+
+    #[test]
+    fn dry_run_plan_indents_multiline_values_and_orders_tags() {
+        let update = parse_vdf(
+            r#""workshopitem"
+{
+    "appid" "322330"
+    "publishedfileid" "1916988643"
+    "contentfolder" "/tmp/mod"
+    "previewfile" "/tmp/preview.png"
+    "title" "New title"
+    "description" "Line one
+
+Line two"
+    "visibility" "0"
+    "metadata" "meta"
+    "tags"
+    {
+        "1" "tweak"
+        "0" "language"
+    }
+    "changenote" "Version: 1.0"
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            dry_run_plan(&update),
+            "Dry run, Steam was not contacted. Workshop item 1916988643 (App ID 322330) \
+             would be updated with:\n\
+             contentfolder: /tmp/mod\n\
+             previewfile: /tmp/preview.png\n\
+             title: New title\n\
+             description:\n    Line one\n\n    Line two\n\
+             visibility: 0 (public)\n\
+             metadata: meta\n\
+             tags: language, tweak\n\
+             changenote: Version: 1.0\n"
+        );
     }
 
     #[test]

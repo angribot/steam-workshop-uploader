@@ -14,28 +14,56 @@ use std::{
 use steam_vdf_parser::{Obj, parse_text};
 use steamworks::{AppId, Client, PublishedFileId, PublishedFileVisibility};
 
-const HELP: &str = "Usage: steam-workshop-uploader [--dry-run] VDF_FILE\n\n\
-Update a Steam Workshop item from a SteamCMD-style VDF file.\n\n\
-Arguments:\n\
-  VDF_FILE  Path to the Workshop item VDF file\n\n\
-Options:\n\
-  --dry-run      Validate the VDF and print the planned update without contacting Steam\n\
-  -h, --help     Show this help message\n\
-  -V, --version  Show the version and the commit it was built from\n\n\
-The VDF must contain non-zero appid and publishedfileid fields.\n";
+const USAGE: &str = "\
+Usage: steam-workshop-uploader [--dry-run] VDF_FILE
 
-const KNOWN_FIELDS: &[&str] = &[
-    "appid",
-    "publishedfileid",
-    "contentfolder",
-    "previewfile",
-    "title",
-    "description",
-    "visibility",
-    "metadata",
-    "tags",
-    "changenote",
+Update a Steam Workshop item from a SteamCMD-style VDF file.
+
+Arguments:
+  VDF_FILE         Path to the Workshop item VDF file
+
+Options:
+  --dry-run        Validate the VDF and print the planned update without contacting Steam
+  -h, --help       Show this help message
+  -V, --version    Show the version and the commit it was built from
+";
+
+const FIELDS: &[(&str, &str)] = &[
+    ("appid", "Required. App ID the item belongs to"),
+    (
+        "publishedfileid",
+        "Required. ID of the existing Workshop item",
+    ),
+    ("contentfolder", "Folder uploaded as the item content"),
+    ("previewfile", "Preview image file"),
+    ("title", "Item title"),
+    ("description", "Item description"),
+    (
+        "visibility",
+        "0 public, 1 friends-only, 2 private, 3 unlisted",
+    ),
+    ("metadata", "Developer metadata string"),
+    (
+        "tags",
+        "Object of tags keyed by index, such as \"0\" \"tweak\"; replaces all tags",
+    ),
+    (
+        "changenote",
+        "Change note shown in the item's change history",
+    ),
 ];
+
+fn help() -> String {
+    let mut help = format!("{USAGE}\nVDF fields, under the workshopitem root:\n");
+    for (name, description) in FIELDS {
+        help.push_str(&format!("  {name:<17}{description}\n"));
+    }
+    help.push_str(
+        "\nOmitted fields stay unchanged. An empty title, description, metadata, tags, or\n\
+         changenote is sent to Steam as empty.\n",
+    );
+    help
+}
 
 struct WorkshopUpdate {
     app_id: u32,
@@ -83,7 +111,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
 }
 
 fn print_error(message: impl AsRef<str>) -> ! {
-    eprintln!("error: {}\n{}", message.as_ref(), HELP);
+    eprintln!("error: {}\n{}", message.as_ref(), help());
     std::process::exit(2);
 }
 
@@ -103,7 +131,7 @@ fn parse_vdf(contents: &str) -> Result<WorkshopUpdate, String> {
 
     for (key, _) in item.iter() {
         let key = key.as_ref();
-        if !KNOWN_FIELDS.contains(&key) {
+        if !FIELDS.iter().any(|(name, _)| *name == key) {
             eprintln!("warning: ignoring unsupported VDF field '{key}'");
         }
     }
@@ -424,7 +452,7 @@ fn update_failure_message(error: impl Display, signed_in: bool) -> String {
 fn main() {
     let args = env::args().skip(1).collect::<Vec<_>>();
     match parse_args(&args) {
-        Ok(Command::Help) => print!("{HELP}"),
+        Ok(Command::Help) => print!("{}", help()),
         Ok(Command::Version) => println!(
             "steam-workshop-uploader {} ({})",
             env!("CARGO_PKG_VERSION"),

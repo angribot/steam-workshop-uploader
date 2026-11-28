@@ -4,7 +4,6 @@ Update an existing Steam Workshop item from a SteamCMD-style
 VDF file through `ISteamUGC`.
 
 Steam must be running and logged in to the account that owns the Workshop item.
-The VDF must contain valid non-zero `appid` and `publishedfileid` fields.
 The uploader uses the App ID from the VDF.
 
 Steamworks registers the uploader as a running game. If the same account is
@@ -21,7 +20,7 @@ Build the executable and make it available in the local `PATH`:
 cargo build --release
 ```
 
-Show usage information with:
+Show the options and the supported VDF fields with:
 
 ```sh
 steam-workshop-uploader --help
@@ -32,12 +31,6 @@ Run it with exactly one VDF path:
 ```sh
 steam-workshop-uploader /path/to/item.vdf
 ```
-
-The VDF uses the `workshopitem` root. It may contain `contentfolder`,
-`previewfile`, `title`, `description`, `visibility`, `metadata`, `tags`, and
-`changenote`. Missing fields are not changed; an explicitly empty field is
-passed to Steam as empty. `visibility` uses Steam's numeric values (`0` public,
-`1` friends-only, `2` private, `3` unlisted).
 
 ## Development
 

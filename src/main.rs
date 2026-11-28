@@ -477,6 +477,20 @@ mod tests {
     }
 
     #[test]
+    fn parses_help_and_no_arguments_as_help() {
+        assert_eq!(parse_args(&args(&[])), Ok(Command::Help));
+        assert_eq!(parse_args(&args(&["-h"])), Ok(Command::Help));
+        assert_eq!(parse_args(&args(&["--help"])), Ok(Command::Help));
+    }
+
+    #[test]
+    fn rejects_anything_but_one_vdf() {
+        assert!(parse_args(&args(&["a.vdf", "b.vdf"])).is_err());
+        assert!(parse_args(&args(&["--version", "a.vdf"])).is_err());
+        assert!(parse_args(&args(&["--help", "a.vdf"])).is_err());
+    }
+
+    #[test]
     fn parses_version_flag() {
         assert_eq!(parse_args(&args(&["--version"])), Ok(Command::Version));
         assert_eq!(parse_args(&args(&["-V"])), Ok(Command::Version));

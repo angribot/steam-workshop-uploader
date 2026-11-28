@@ -257,6 +257,11 @@ fn run(vdf_path: &Path) -> Result<(), String> {
 
     let client = Client::init_app(update.app_id)
         .map_err(|error| format!("could not initialize Steamworks: {error}"))?;
+    if !client.user().logged_on() {
+        return Err(
+            "the local Steam client is not signed in to Steam; sign in and try again".to_owned(),
+        );
+    }
     let (sender, receiver) = mpsc::channel();
 
     let _watch = panic::catch_unwind(AssertUnwindSafe(|| {

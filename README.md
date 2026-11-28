@@ -7,6 +7,14 @@ Steam must be running and logged in to the account that owns the Workshop item.
 The VDF must contain valid non-zero `appid` and `publishedfileid` fields.
 The uploader uses the App ID from the VDF.
 
+Steamworks registers the uploader as a running game. If the same account is
+already running a game on another computer, Steam signs this computer out.
+Before initializing Steamworks, the uploader therefore sends a Steam LAN
+discovery broadcast (UDP 27036). It exits without touching Steam if another
+computer on the LAN reports the same account with a game running, or if the
+local Steam client does not answer with a signed-in account. Computers outside
+the LAN, or with Steam's LAN discovery blocked, are not detected.
+
 Build the executable and make it available in the local `PATH`:
 
 ```sh

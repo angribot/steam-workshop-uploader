@@ -1,3 +1,5 @@
+mod playing_session;
+
 use std::{
     env, fs,
     panic::{self, AssertUnwindSafe},
@@ -231,6 +233,7 @@ fn run(vdf_path: &Path) -> Result<(), String> {
         .map_err(|error| format!("could not read VDF '{}': {error}", vdf_path.display()))?;
     let update = parse_vdf(&contents)?;
     validate_update(&update)?;
+    playing_session::ensure_account_not_playing_elsewhere()?;
 
     let client = Client::init_app(update.app_id)
         .map_err(|error| format!("could not initialize Steamworks: {error}"))?;

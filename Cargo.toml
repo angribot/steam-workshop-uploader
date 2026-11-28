@@ -7,3 +7,4 @@ license = "MIT"
 [dependencies]
 steamworks = "0.13.1"
 steam-vdf-parser = "0.1.2"
+if-addrs = "0.15.0"
